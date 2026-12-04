@@ -46,6 +46,19 @@ jobs:
             try { if (r.Layers != null) foreach (var l in r.Layers) L.Append(l.LayerName?.Content + ":" + l.LayerType + ";"); } catch {}
             rooms.Append(r.Name?.Content + "\t" + r.Width + "\t" + r.Height + "\t" + L + "\n"); }
           File.WriteAllText(Path.Combine(outDir, "_rooms.tsv"), rooms.ToString());
+          // 방마다 배치된 오브젝트(충돌 블록 · 출구 · 디지몬 · 장식) 위치를 JSON 으로
+          Directory.CreateDirectory(Path.Combine(outDir, "rooms"));
+          foreach (var r in Data.Rooms){ if (r == null || r.Layers == null) continue; var J = new StringBuilder("{\"room\":\"" + r.Name?.Content + "\",\"w\":" + r.Width + ",\"h\":" + r.Height + ",\"inst\":[");
+            bool first = true;
+            foreach (var l in r.Layers){ if (l.LayerType != UndertaleRoom.LayerType.Instances || l.InstancesData == null) continue;
+              foreach (var g in l.InstancesData.Instances){ if (g == null) continue; var ob = g.ObjectDefinition; var sp = ob?.Sprite;
+                string on = ob?.Name?.Content ?? ""; string sn = sp?.Name?.Content ?? "";
+                int sw = sp != null ? (int)sp.Width : 0, sh = sp != null ? (int)sp.Height : 0, ox = sp != null ? sp.OriginX : 0, oy = sp != null ? sp.OriginY : 0;
+                int ml = 0, mt = 0, mr = sw, mb = sh; try { if (sp != null){ ml = sp.MarginLeft; mt = sp.MarginTop; mr = sp.MarginRight; mb = sp.MarginBottom; } } catch {}
+                J.Append((first ? "" : ",") + "[\"" + l.LayerName?.Content + "\",\"" + on + "\",\"" + sn + "\"," + g.X + "," + g.Y + "," + g.ScaleX.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + g.ScaleY.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + g.Rotation.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," + sw + "," + sh + "," + ox + "," + oy + "," + ml + "," + mt + "," + mr + "," + mb + "]");
+                first = false; } }
+            J.Append("]}");
+            File.WriteAllText(Path.Combine(outDir, "rooms", (r.Name?.Content ?? "x") + ".json"), J.ToString()); }
           (worker as IDisposable)?.Dispose();
           Console.WriteLine("맵 내보내기 완료: " + ok);
           ZZEOF
