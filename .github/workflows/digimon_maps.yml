@@ -59,6 +59,15 @@ jobs:
                 first = false; } }
             J.Append("]}");
             File.WriteAllText(Path.Combine(outDir, "rooms", (r.Name?.Content ?? "x") + ".json"), J.ToString()); }
+          // 방에 놓인 오브젝트 그림(나무 · 가로등 · 기계 · 기차 …)도 내보냄 (UI · 디지몬 몸 동작 빼고)
+          Directory.CreateDirectory(Path.Combine(outDir, "deco"));
+          var seen = new System.Collections.Generic.HashSet<string>(); var skipD = new Regex(@"^(spr_hunt|spr_Digi|spr_Back|spr_bolinha|spr_npc_ICON|spr_Block|spr_egg|d\d+_)", RegexOptions.IgnoreCase);
+          foreach (var r in Data.Rooms){ if (r == null || r.Layers == null || r.Width < 500) continue;
+            foreach (var l in r.Layers){ if (l.LayerType != UndertaleRoom.LayerType.Instances || l.InstancesData == null) continue;
+              foreach (var g in l.InstancesData.Instances){ var sp = g?.ObjectDefinition?.Sprite; string sn = sp?.Name?.Content; if (sn == null || skipD.IsMatch(sn) || !seen.Add(sn)) continue;
+                for (int i = 0; i < sp.Textures.Count && i < 16; i++){ var t = sp.Textures[i]?.Texture; if (t == null) continue;
+                  try { worker.ExportAsPNG(t, Path.Combine(outDir, "deco", sn + "_" + i + ".png"), null, true); } catch {} } } } }
+          Console.WriteLine("장식 그림 종류: " + seen.Count);
           (worker as IDisposable)?.Dispose();
           Console.WriteLine("맵 내보내기 완료: " + ok);
           ZZEOF
