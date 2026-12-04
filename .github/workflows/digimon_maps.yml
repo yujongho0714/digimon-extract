@@ -1,0 +1,105 @@
+name: digimon-maps
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/digimon_maps.yml"]
+permissions:
+  contents: write
+jobs:
+  maps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: src
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pillow
+      - name: 도구 파일 만들기
+        run: |
+          mkdir -p tools data
+          cat > tools/export_maps.csx <<'ZZEOF'
+          // 배경(bg_*) 스프라이트 · 타일셋(Backgrounds) · 방(Room) 목록을 내보냄
+          using System;
+          using System.IO;
+          using System.Text;
+          using System.Text.RegularExpressions;
+          using UndertaleModLib.Util;
+          using UndertaleModLib.Models;
+          string outDir = Environment.GetEnvironmentVariable("OUT_DIR");
+          Directory.CreateDirectory(outDir); Directory.CreateDirectory(Path.Combine(outDir, "bg")); Directory.CreateDirectory(Path.Combine(outDir, "tiles"));
+          var re = new Regex(@"^(bg|BG|spr_bg|spr_BG|spr_Map|spr_map|map_|Map_)", RegexOptions.None);
+          TextureWorker worker = new TextureWorker(); int ok = 0;
+          foreach (UndertaleSprite s in Data.Sprites){ string n = s?.Name?.Content; if (n == null || !re.IsMatch(n)) continue;
+            for (int i = 0; i < s.Textures.Count && i < 40; i++){ var t = s.Textures[i]?.Texture; if (t == null) continue;
+              try { worker.ExportAsPNG(t, Path.Combine(outDir, "bg", n + "_" + i + ".png"), null, true); ok++; } catch (Exception e) { Console.WriteLine("실패 " + n + ": " + e.Message); } } }
+          foreach (var b in Data.Backgrounds){ string n = b?.Name?.Content; var t = b?.Texture; if (n == null || t == null) continue;
+            try { worker.ExportAsPNG(t, Path.Combine(outDir, "tiles", n + ".png")); ok++; } catch (Exception e) { Console.WriteLine("실패 타일 " + n + ": " + e.Message); } }
+          var rooms = new StringBuilder("room\twidth\theight\tlayers\n");
+          foreach (var r in Data.Rooms){ if (r == null) continue; var L = new StringBuilder();
+            try { if (r.Layers != null) foreach (var l in r.Layers) L.Append(l.LayerName?.Content + ":" + l.LayerType + ";"); } catch {}
+            rooms.Append(r.Name?.Content + "\t" + r.Width + "\t" + r.Height + "\t" + L + "\n"); }
+          File.WriteAllText(Path.Combine(outDir, "_rooms.tsv"), rooms.ToString());
+          (worker as IDisposable)?.Dispose();
+          Console.WriteLine("맵 내보내기 완료: " + ok);
+          ZZEOF
+      - name: 분할 파일 받아서 이어붙이기 -> game.droid
+        run: |
+          set -e
+          mkdir -p parts
+          gh release download "$TAG" --dir parts --repo "$GITHUB_REPOSITORY"
+          ls -la parts
+          cat $(ls parts/* | sort) > apk.zip
+          ls -la apk.zip
+          unzip -Z1 apk.zip | grep -i "game.droid$" || { echo "game.droid 를 zip 안에서 못 찾음"; unzip -Z1 apk.zip | head -40; exit 1; }
+          P=$(unzip -Z1 apk.zip | grep -i "game.droid$" | head -1)
+          unzip -o -j apk.zip "$P" -d data
+          rm -rf apk.zip parts
+          ls -la data
+
+      - name: UndertaleModTool CLI 준비
+        run: |
+          set -e
+          mkdir -p umt/dl umt/cli
+          cd umt
+          # 리눅스용 CLI 파일 이름은 'UTMT_CLI_..._Ubuntu.zip' (Linux 아님!)
+          # 최신 릴리스 -> bleeding-edge 순서로, 이름 패턴도 여러 개 시도
+          for REL in "" bleeding-edge; do
+            for PAT in '*CLI*Ubuntu*' '*CLI*ubuntu*' '*CLI*Linux*' '*CLI*linux*'; do
+              [ -n "$(ls dl 2>/dev/null)" ] && break 2
+              gh release download $REL --repo UnderminersTeam/UndertaleModTool --pattern "$PAT" --dir dl 2>/dev/null || true
+            done
+          done
+          ls -la dl
+          for z in dl/*.zip; do [ -f "$z" ] && unzip -o -q "$z" -d cli; done || true
+          CLI=$(find "$PWD/cli" -type f \( -iname 'UndertaleModCli' -o -iname 'UTMT_CLI' \) | head -1 || true)
+          if [ -z "$CLI" ]; then
+            echo "CLI 를 못 찾음. 받은 파일 목록:"; ls -R dl cli | head -50
+            exit 1
+          fi
+          chmod +x "$CLI"
+          echo "CLI=$CLI" >> "$GITHUB_ENV"
+          echo "사용할 CLI: $CLI"
+          "$CLI" --version || "$CLI" --help | head -5 || true
+
+      - name: 배경 · 타일 내보내기
+        run: |
+          mkdir -p maps
+          export OUT_DIR="$PWD/maps"
+          "$CLI" load data/game.droid --scripts tools/export_maps.csx 2>&1 | tee maps.log || true
+          grep -h "error CS" maps.log | sort -u || true
+          echo "bg: $(ls maps/bg | wc -l) · tiles: $(ls maps/tiles | wc -l) · rooms: $(wc -l < maps/_rooms.tsv)"
+          cp maps.log maps/ || true
+      - name: 브랜치 maps-out 에 올리기
+        run: |
+          cd maps
+          git init -q -b maps-out
+          git config user.name "maps-bot"; git config user.email "maps-bot@users.noreply.github.com"
+          git add -A && git commit -qm "Digital Tamers maps"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" maps-out
