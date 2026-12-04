@@ -1,0 +1,113 @@
+name: digimon-body
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/digimon_body.yml"]
+permissions:
+  contents: write
+jobs:
+  body:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: src
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pillow
+      - name: 도구 파일 만들기
+        run: |
+          mkdir -p tools data
+          cat > tools/export_body.csx <<'ZZEOF'
+          // 디지몬 몸 동작(서기 · 걷기 · 맞기 · 쓰러짐 · 공격 3종)을 원래 크기 그대로 내보냄
+          using System;
+          using System.IO;
+          using System.Text.RegularExpressions;
+          using UndertaleModLib.Util;
+          string outDir = Environment.GetEnvironmentVariable("OUT_DIR");
+          Directory.CreateDirectory(outDir);
+          var re = new Regex(@"^d(\d+)_(idle|walk|dmg|lose|atk01|atk02|atkSP)$");
+          TextureWorker worker = new TextureWorker(); int ok = 0;
+          foreach (UndertaleSprite s in Data.Sprites){ string n = s?.Name?.Content; if (n == null || !re.IsMatch(n)) continue;
+            for (int i = 0; i < s.Textures.Count && i < 48; i++){ var t = s.Textures[i]?.Texture; if (t == null) continue;
+              try { worker.ExportAsPNG(t, Path.Combine(outDir, n + "_" + i + ".png"), null, true); ok++; } catch {} } }
+          (worker as IDisposable)?.Dispose();
+          Console.WriteLine("몸 동작 내보내기: " + ok);
+          ZZEOF
+          cat > tools/strips.py <<'ZZEOF'
+          import os,re,sys,json,collections
+          from PIL import Image
+          src,out=sys.argv[1],sys.argv[2];os.makedirs(out,exist_ok=True)
+          fr=collections.defaultdict(dict)
+          for f in os.listdir(src):
+            m=re.fullmatch(r'(d\d+_[A-Za-z0-9]+)_(\d+)\.png',f)
+            if m:fr[m.group(1)][int(m.group(2))]=os.path.join(src,f)
+          idx={}
+          for nm,d in sorted(fr.items()):
+            ims=[Image.open(d[k]).convert('RGBA') for k in sorted(d)];W=max(i.width for i in ims);H=max(i.height for i in ims)
+            st=Image.new('RGBA',(W*len(ims),H))
+            for j,c in enumerate(ims):st.paste(c,(j*W,0))
+            st.save(os.path.join(out,nm+'.webp'),'WEBP',lossless=True,method=4);idx[nm]=[len(ims),W,H]
+          json.dump(idx,open(os.path.join(out,'body_index.json'),'w'))
+          print('스트립',len(idx))
+          ZZEOF
+      - name: 분할 파일 받아서 이어붙이기 -> game.droid
+        run: |
+          set -e
+          mkdir -p parts
+          gh release download "$TAG" --dir parts --repo "$GITHUB_REPOSITORY"
+          ls -la parts
+          cat $(ls parts/* | sort) > apk.zip
+          ls -la apk.zip
+          unzip -Z1 apk.zip | grep -i "game.droid$" || { echo "game.droid 를 zip 안에서 못 찾음"; unzip -Z1 apk.zip | head -40; exit 1; }
+          P=$(unzip -Z1 apk.zip | grep -i "game.droid$" | head -1)
+          unzip -o -j apk.zip "$P" -d data
+          rm -rf apk.zip parts
+          ls -la data
+
+      - name: UndertaleModTool CLI 준비
+        run: |
+          set -e
+          mkdir -p umt/dl umt/cli
+          cd umt
+          # 리눅스용 CLI 파일 이름은 'UTMT_CLI_..._Ubuntu.zip' (Linux 아님!)
+          # 최신 릴리스 -> bleeding-edge 순서로, 이름 패턴도 여러 개 시도
+          for REL in "" bleeding-edge; do
+            for PAT in '*CLI*Ubuntu*' '*CLI*ubuntu*' '*CLI*Linux*' '*CLI*linux*'; do
+              [ -n "$(ls dl 2>/dev/null)" ] && break 2
+              gh release download $REL --repo UnderminersTeam/UndertaleModTool --pattern "$PAT" --dir dl 2>/dev/null || true
+            done
+          done
+          ls -la dl
+          for z in dl/*.zip; do [ -f "$z" ] && unzip -o -q "$z" -d cli; done || true
+          CLI=$(find "$PWD/cli" -type f \( -iname 'UndertaleModCli' -o -iname 'UTMT_CLI' \) | head -1 || true)
+          if [ -z "$CLI" ]; then
+            echo "CLI 를 못 찾음. 받은 파일 목록:"; ls -R dl cli | head -50
+            exit 1
+          fi
+          chmod +x "$CLI"
+          echo "CLI=$CLI" >> "$GITHUB_ENV"
+          echo "사용할 CLI: $CLI"
+          "$CLI" --version || "$CLI" --help | head -5 || true
+
+      - name: 몸 동작 내보내기
+        run: |
+          mkdir -p raw
+          export OUT_DIR="$PWD/raw"
+          "$CLI" load data/game.droid --scripts tools/export_body.csx 2>&1 | tee body.log || true
+          grep -h "error CS" body.log | sort -u || true
+          python tools/strips.py raw body
+          du -sh body
+      - name: 브랜치 body-out 에 올리기
+        run: |
+          cd body
+          git init -q -b body-out
+          git config user.name "body-bot"; git config user.email "body-bot@users.noreply.github.com"
+          git add -A && git commit -qm "Digital Tamers body motions (full size)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" body-out
